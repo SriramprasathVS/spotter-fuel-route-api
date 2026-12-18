@@ -79,17 +79,19 @@ def route_map_view(request):
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
   <title>Fuel Route Map: {start_label} to {finish_label}</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
-    html, body {{ margin: 0; padding: 0; height: 100%; font-family: system-ui, -apple-system, sans-serif; }}
+    html {{ margin: 0; padding: 0; height: 100%; }}
+    body {{ margin: 0; display: flex; flex-direction: column; height: 100vh; font-family: system-ui, -apple-system, sans-serif; }}
     #banner {{
       background: #0f172a; color: #f8fafc; padding: 12px 18px;
       display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between;
       font-size: 14px; box-shadow: 0 2px 6px rgba(0,0,0,0.2); z-index: 1000; position: relative;
     }}
     .stat {{ background: #1e293b; padding: 6px 10px; border-radius: 6px; }}
-    #map {{ width: 100%; height: calc(100vh - 54px); }}
+    #map {{ width: 100%; flex: 1; min-height: 0; }}
   </style>
 </head>
 <body>
@@ -108,9 +110,9 @@ def route_map_view(request):
   <script>
     const geojson = {route_geojson};
     const map = L.map('map');
-    L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
-      maxZoom: 18,
-      attribution: '&copy; OpenStreetMap contributors'
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
+      attribution: 'Tiles &copy; Esri',
+      maxZoom: 19
     }}).addTo(map);
 
     const routeLayer = L.geoJSON(geojson, {{

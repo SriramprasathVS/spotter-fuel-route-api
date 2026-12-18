@@ -127,3 +127,4 @@ CACHES = {
 
 FUEL_CSV_PATH = BASE_DIR / 'fuel-prices-for-be-assessment.csv'
 STATIONS_JSON_PATH = BASE_DIR / 'data' / 'stations_geocoded.json'
+SECURE_REFERRER_POLICY = 'strict-origin-when-cross-origin'

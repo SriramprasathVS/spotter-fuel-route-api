@@ -1,6 +1,6 @@
 # Spotter Fuel Route Optimization API
 
-A Django backend API that accepts US start and finish locations, fetches the driving route via **OSRM**, computes the **minimum-cost fuel stops** along the corridor (500-mile max tank range, 10 MPG), returns GeoJSON route data with fuel cost totals, and renders an interactive Leaflet route map.
+A Django backend API that accepts US start and finish locations, fetches the driving route via **OSRM**, computes the **minimum-cost fuel stops** along the corridor (500-mile max tank range, 10 MPG / 50-gallon tank), returns GeoJSON route data with fuel cost totals, and renders an interactive Leaflet + **Esri World Street Map** route map.
 
 ## Dataset Cleaning Summary (`fuel-prices-for-be-assessment.csv`)
 
@@ -21,28 +21,31 @@ A Django backend API that accepts US start and finish locations, fetches the dri
 - `requests` `2.32.5`
 - OSRM driving API (free, no API key)
 - GeoNames `US.zip` (one-time offline station geocoding)
-- Leaflet (interactive HTML route map)
+- Leaflet + Esri World Street Map (interactive HTML route map, no API key)
 
-## Quick Start (Windows PowerShell)
+## Setup (Windows PowerShell)
 
 ```powershell
+# 1. Create virtual environment and install dependencies
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 
-# Precomputed data/stations_geocoded.json is included.
+# 2. Precomputed data/stations_geocoded.json is included.
 # To rebuild it from the CSV and GeoNames US.zip:
 .venv\Scripts\python.exe manage.py load_fuel_stations
 
-# Run unit & API tests
+# 3. Run Django checks and test suite
+.venv\Scripts\python.exe manage.py check
 .venv\Scripts\python.exe manage.py test
 
-# Start the development server
+# 4. Start development server
 .venv\Scripts\python.exe manage.py runserver
 ```
 
 ## API Endpoints
 
-### `GET /api/health/`
+### 1. `GET /api/health/`
+Returns service status and loaded station count (`6,618` geocoded US stations):
 ```json
 {
   "status": "ok",
@@ -50,14 +53,17 @@ python -m venv .venv
 }
 ```
 
-### `POST /api/route/`
-Request body:
-```json
-{
-  "start": "Los Angeles, CA",
-  "finish": "New York, NY"
-}
-```
+### 2. `POST /api/route/` & `GET /api/route/`
+- `POST /api/route/` — JSON body `{"start": "Los Angeles, CA", "finish": "New York, NY"}` (also accepts `"end"` or `{"lat": ..., "lon": ...}`).
+- `GET /api/route/?start=Los%20Angeles%2C%20CA&finish=New%20York%2C%20NY` (also accepts `end`).
+- Returns:
+  - `start`, `finish` (resolved coordinates and method)
+  - `summary` (distance, duration, stops, fuel gallons/costs, assumptions)
+  - `fuel_stops` (station name, OPIS ID, coordinates, retail price, mile marker, distance off route, gallons bought, cost, tank level after refueling)
+  - `route_map` (GeoJSON `FeatureCollection` with route `LineString` + start/finish/stop `Point`s)
+  - `map_url` (relative link to the HTML map endpoint)
+  - `meta` (`external_api_calls`, `cache_hit`, `elapsed_ms`, `routing_provider`)
+- Non-US inputs (e.g., `Toronto, ON`) return HTTP `400`.
 
 Sample verified response summary (`Los Angeles, CA` -> `New York, NY`):
 ```json
@@ -86,26 +92,27 @@ Sample verified response summary (`Los Angeles, CA` -> `New York, NY`):
 }
 ```
 
-Returns GeoJSON (`route_map`) plus ordered `fuel_stops` with station name, OPIS ID, coordinates, retail price, mile marker, distance off route, gallons bought, cost, and remaining tank. Non-US inputs (e.g., `Toronto, ON`) return HTTP `400`.
+### 3. `GET /api/route/map/?start=...&finish=...`
+Reuses the cached route service (`0` extra external API calls on cache hit) and returns a self-contained, responsive Leaflet + Esri World Street Map HTML map plotting the route polyline, color-coded start/finish/fuel markers, clickable stop popups, and a trip summary banner.
 
-### `GET /api/route/map/?start=...&finish=...`
-Returns a self-contained Leaflet HTML map plotting the route, start/finish markers, and clickable fuel-stop popups.
+## Fuel & Optimization Logic
 
-## Optimization Logic & Assumptions
-
-- **Vehicle:** `500 mi` max range, `10 MPG`, `50 gal` tank, starting full at mile `0`.
-- **Spatial lookup:** `0.25°` grid index over the `6,618` geocoded US stations (`15 mi` corridor radius).
-- **Refueling algorithm:** Exact lookahead greedy — buy just enough fuel to reach the nearest cheaper station within `500 mi`; otherwise fill up and continue. Every leg stays `<= 500 mi`.
-- **Cost fields:** `total_fuel_cost_usd` is the sum of en-route purchases. `estimated_total_trip_fuel_cost_usd` also prices the starting `50 gal` tank using local CSV station pricing (falling back to `$3.43/gal` when no CSV station is near `start`, such as Los Angeles where CA rows are in desert border towns).
+- **Station Cleaning (`load_fuel_stations`)**: Strips whitespace, excludes Canadian provinces (`AB, BC, MB, NB, NS, ON, QC, SK, YT`), deduplicates by `OPIS Truckstop ID` keeping the lowest `Retail Price`, and bulk-geocodes `(city, state)` pairs against GeoNames `US.zip` into `data/stations_geocoded.json` (lazy-loaded into an in-memory `0.25°` spatial grid index).
+- **Routing & Caching**: Resolves city/state locally from the station index first, falling back to Nominatim (`countrycodes=us`) only if missing, and makes a single OSRM driving route call (`overview=full&geometries=geojson`). Responses are cached in `LocMemCache` for 1 hour (`external_api_calls`: `1–3` uncached, `0` on cache hit).
+- **Corridor Search**: Samples the route every `2.5` miles with cumulative Haversine mile markers and searches stations within `15` miles (expanding once to `35` miles only if any gap exceeds `500` miles; otherwise returns HTTP `422`).
+- **Greedy Exact-Lookahead Optimizer**:
+  - Vehicle starts at mile `0` with a full `50`-gallon tank (`500`-mile range at `10` MPG). Trips `<= 500` miles require `0` en-route stops.
+  - At each stop, looks ahead within `500` miles: if a strictly cheaper station exists, buys only the exact fuel needed to reach the first cheaper station; otherwise, if the destination is reachable within `500` miles, buys only the exact fuel needed to finish; otherwise fills to `50` gallons and proceeds to the cheapest reachable station ahead.
+  - `estimated_total_trip_fuel_cost_usd` adds the starting tank's consumed fuel priced at the cheapest station within `50` miles of `start` (fallback `$3.43/gal` when no CSV station is near `start`, such as Los Angeles where CA rows are in desert border towns).
 
 ## Postman Collection
 
-Import `postman_collection.json` into Postman to test health checks, short/cross-country routes, cache hits, non-US validation (`HTTP 400`), and the Leaflet map endpoint.
+Import `postman_collection.json` (`base_url` defaults to `http://127.0.0.1:8000`) to test health checks, short/medium/cross-country routes, cache hits, non-US validation (`HTTP 400`), and the HTML map endpoint.
 
 ## Verification Results
 
-- `manage.py test`: **6 tests passed** in `0.036s` (0 system check issues).
+- `manage.py check`: System check identified no issues (`0` silenced).
+- `manage.py test`: **6 tests passed** in `0.019s`.
 - `Dallas, TX` -> `Houston, TX`: `239.39 mi`, `0` stops, `$0` en-route, `$65.97` estimated total (`2` external calls).
 - `Los Angeles, CA` -> `New York, NY`: `2,789.22 mi`, `16` stops, max leg `398.75 mi`, avg `$3.02/gal` (`$93.98` below US mean `$3.4324/gal`), `3` external calls cold; **`0` calls / `29.02 ms`** on cache hit.
 - `Toronto, ON` -> `Dallas, TX`: HTTP `400` validation error.
-

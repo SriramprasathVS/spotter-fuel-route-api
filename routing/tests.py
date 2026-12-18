@@ -202,6 +202,15 @@ class RouteApiTests(TestCase):
         resp = self.client.post('/api/route/', data='{bad json', content_type='application/json')
         self.assertEqual(resp.status_code, 400)
 
+        # Missing params on GET /api/route/ and /api/route/map/ return 400 JSON
+        resp = self.client.get('/api/route/')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('error', resp.json())
+
+        resp = self.client.get('/api/route/map/?start=Alpha, OK')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('error', resp.json())
+
     def test_cache_and_external_api_call_count_and_map(self):
         coords = _build_linear_route_coords(35.0, -95.0, 35.0, -88.0, steps=40)
         with patch('routing.services.get_http_session') as mock_sess_fn:
@@ -229,5 +238,10 @@ class RouteApiTests(TestCase):
             resp_map = self.client.get('/api/route/map/?start=Alpha, OK&finish=Charlie, TN')
             self.assertEqual(resp_map.status_code, 200)
             self.assertIn('text/html', resp_map['Content-Type'])
-            self.assertIn('leaflet', resp_map.content.decode('utf-8').lower())
+            html = resp_map.content.decode('utf-8')
+            self.assertIn('server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map', html)
+            self.assertNotIn('cartocdn.com', html)
+            self.assertNotIn('tile.openstreetmap.org', html)
+            self.assertIn('strict-origin-when-cross-origin', html)
+            self.assertIn('flex: 1; min-height: 0;', html)
             self.assertEqual(mock_sess.get.call_count, 1)
